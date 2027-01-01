@@ -108,14 +108,21 @@ extension EditorPanelTests {
     @MainActor
     func testZoomAndPin() throws {
         try withPanel { panel, editor, url, defaults in
-            @MainActor func press(_ key: String, shift: Bool = false) throws {
+            @MainActor func press(_ key: String, flags: NSEvent.ModifierFlags = .command) throws {
                 let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
-                    modifierFlags: shift ? [.command, .shift] : .command, timestamp: 0,
+                    modifierFlags: flags, timestamp: 0,
                     windowNumber: panel.windowNumber, context: nil, characters: key,
                     charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0))
                 XCTAssertTrue(panel.performKeyEquivalent(with: event))
             }
-            try press("+", shift: true)
+            try press("+", flags: [.command, .numericPad])
+            XCTAssertEqual(editor.font?.pointSize, 17)
+            try press("0", flags: [.command, .numericPad])
+            XCTAssertEqual(editor.font?.pointSize, 16)
+            try press("-", flags: [.command, .numericPad])
+            XCTAssertEqual(editor.font?.pointSize, 15)
+            try press("0")
+            try press("+", flags: [.command, .shift])
             XCTAssertEqual(editor.font?.pointSize, 17)
             try press("-")
             try press("-")
@@ -183,6 +190,80 @@ extension EditorPanelTests {
             XCTAssertTrue(panel.savePendingChanges())
             XCTAssertEqual(try NoteStore.selected(in: defaults).load(), "external draft")
             XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "conflict")
+        }
+    }
+
+    @MainActor
+    func testRescueAfterMoveOrUnreadableRefresh() throws {
+        try withPanel { panel, editor, url, defaults in
+            let folder = url.deletingLastPathComponent()
+            let moved = folder.appendingPathComponent("Moved.md")
+            let copy = folder.appendingPathComponent("Rescued.md")
+            let restored = folder.appendingPathComponent("Restored.md")
+            editor.insertText("keep 📝", replacementRange: editor.selectedRange())
+            panel.performClose(nil)
+            try FileManager.default.moveItem(at: url, to: moved)
+            panel.showEditor()
+            XCTAssertFalse(editor.isEditable)
+            XCTAssertEqual(editor.string, "keep 📝")
+            panel.switchNote(to: copy, copy: true)
+            XCTAssertTrue(editor.isEditable)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertEqual(try NoteStore.selected(in: defaults).load(), "keep 📝")
+            editor.insertText("!", replacementRange: editor.selectedRange())
+            panel.performClose(nil)
+            try Data([0xff]).write(to: copy)
+            panel.showEditor()
+            XCTAssertFalse(editor.isEditable)
+            panel.switchNote(to: restored, copy: true)
+            XCTAssertEqual(try Data(contentsOf: copy), Data([0xff]))
+            XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "keep 📝")
+            XCTAssertEqual(try String(contentsOf: restored, encoding: .utf8), "keep 📝!")
+        }
+    }
+
+    @MainActor
+    func testNoBlankCopyAfterFailedFirstLoad() throws {
+        try withPanel { _, _, url, defaults in
+            try Data([0xff]).write(to: url)
+            let panel = EditorPanel(store: NoteStore(url: url), defaults: defaults)
+            defer { panel.orderOut(nil) }
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Empty.md")
+            panel.saveNoteAs()
+            XCTAssertNil(panel.attachedSheet)
+            panel.switchNote(to: copy, copy: true)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+            XCTAssertEqual(try Data(contentsOf: url), Data([0xff]))
+        }
+    }
+
+    @MainActor
+    func testSwitchWarningsClearButSaveFailuresStayVisible() throws {
+        try withPanel { panel, editor, url, _ in
+            let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+            let warning = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+            let missing = url.deletingLastPathComponent().appendingPathComponent("Missing.md")
+            let save = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: .command, timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+            panel.switchNote(to: missing)
+            XCTAssertFalse(warning.isHidden)
+            XCTAssertTrue(panel.performKeyEquivalent(with: save))
+            XCTAssertTrue(warning.isHidden)
+            panel.switchNote(to: missing)
+            XCTAssertFalse(warning.isHidden)
+            panel.performClose(nil)
+            panel.showEditor()
+            XCTAssertTrue(warning.isHidden)
+
+            editor.insertText("draft", replacementRange: editor.selectedRange())
+            try Data("external".utf8).write(to: url)
+            XCTAssertTrue(panel.performKeyEquivalent(with: save))
+            XCTAssertFalse(warning.isHidden)
+            panel.performClose(nil)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertFalse(warning.isHidden)
+            XCTAssertEqual(editor.string, "draft")
         }
     }
 }

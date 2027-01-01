@@ -41,11 +41,13 @@ Pendo starts with `~/Library/Application Support/Pendo/Note.md`. It saves after 
 Use the pencil menu to change files. Pendo remembers the active file between launches.
 
 - **Open Note…** edits an existing UTF-8 text or Markdown file in place.
-- **Save Note As…** creates a new copy and switches to it. Choose an unused filename.
+- **Save Note As…** creates a new copy and switches to it. Choose a folder and an unused filename. Pendo adds `.md` if you leave off the extension.
 - **Use Default Note** returns to the original scratchpad.
 - **Show in Finder** reveals the active file after its first save.
 
-Pendo reloads external edits when the panel regains focus and there’s no unsaved draft. If the file changes while you’re editing, use **Save Note As…** to keep both versions. Pendo has no built-in sync or version history.
+Pendo reloads external edits when the panel regains focus and there’s no unsaved draft. If the original moves or becomes unreadable, **Save Note As…** can rescue the text still on screen. Saving through a symbolic link updates the target and preserves the link.
+
+Pendo checks for changes before saving and coordinates writes with other apps that use macOS file coordination. Avoid editing the same file simultaneously in other apps. If Pendo reports a conflict, use **Save Note As…** to keep both versions. Pendo has no built-in sync or version history.
 
 ## Tests
 

@@ -13,7 +13,7 @@ private final class NoteTextView: NSTextView {
     }
 }
 
-final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
+final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate, NSOpenSavePanelDelegate {
     private var store: NoteStore
     weak var shortcut: HotKeyController?
     private let noteTitle = NSTextField(labelWithString: "")
@@ -24,6 +24,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     private static let defaultSize = 16
     private let defaults: UserDefaults
     private let editor = NoteTextView()
+    private let copyName = NSTextField()
     private let warning = NSTextField(wrappingLabelWithString: "")
     private var pendingSave: Timer?
     private var dirty = false
@@ -166,6 +167,8 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        // Retire a failed switch message when leaving the current, healthy note.
+        if !dirty && editor.isEditable { warning.isHidden = true }
         guard !isPinned, attachedSheet == nil else { return }
         // Let AppKit finish switching windows or presenting a sheet before ordering out.
         Task { @MainActor [weak self] in
@@ -195,7 +198,8 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
             }
         } catch {
             editor.isEditable = false
-            showError("Can't open the note. The file was left untouched. " + error.localizedDescription)
+            let recovery = store.hasReadableCopy ? " Use Save Note As… to keep the displayed text." : ""
+            showError("Can't open the note. " + error.localizedDescription + recovery)
         }
     }
 
@@ -254,7 +258,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if (flags == .command || flags == [.command, .shift]), key == "+" || key == "=" {
             changeFontSize(by: 1)
@@ -265,7 +269,8 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
             case "-": changeFontSize(by: -1)
             case "0": setFontSize(Self.defaultSize)
             case "w": dismissEditor()
-            case "s": savePendingChanges()
+            case "s":
+                if savePendingChanges(), editor.isEditable { warning.isHidden = true }
             case "q": NSApp.terminate(nil)
             case "a": editor.selectAll(nil)
             case "x": editor.cut(nil)
@@ -370,17 +375,52 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     }
 
     @objc func openNote() {
+        guard attachedSheet == nil else { return }
+        showEditor()
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .text]
         panel.message = "Choose a UTF-8 text or Markdown file. Pendo will save edits directly to it."
-        chooseFile(panel, copy: false)
+        panel.beginSheetModal(for: self) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.switchNote(to: url)
+        }
     }
 
     @objc func saveNoteAs() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = store.url.lastPathComponent
-        panel.message = "Choose a new filename. Pendo will edit the new copy and keep the original."
-        chooseFile(panel, copy: true)
+        guard attachedSheet == nil else { return }
+        showEditor()
+        guard store.hasReadableCopy else {
+            showError("Pendo couldn't read the original file. Open a readable note before saving a copy.")
+            return
+        }
+
+        // A directory picker avoids offering Replace for a new-file-only operation.
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Save"
+        panel.message = "Choose a folder for the new copy. Pendo will edit the copy and keep the original."
+        copyName.stringValue = store.url.lastPathComponent
+        copyName.setAccessibilityLabel("Filename")
+        let fields = NSStackView(views: [NSTextField(labelWithString: "Save As:"), copyName])
+        fields.frame.size = NSSize(width: 380, height: 32)
+        panel.accessoryView = fields
+        panel.isAccessoryViewDisclosed = true
+        panel.delegate = self
+        panel.beginSheetModal(for: self) { [weak self] response in
+            guard let self, response == .OK, let folder = panel.url else { return }
+            do {
+                let destination = try NoteStore.copyDestination(in: folder, named: self.copyName.stringValue)
+                self.switchNote(to: destination, copy: true)
+            } catch {
+                self.showError(error.localizedDescription)
+            }
+        }
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        _ = try NoteStore.copyDestination(in: url, named: copyName.stringValue)
     }
 
     @objc func useDefaultNote() {
@@ -389,19 +429,10 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
         switchNote(to: NoteStore.defaultURL)
     }
 
-    private func chooseFile(_ panel: NSSavePanel, copy: Bool) {
-        guard attachedSheet == nil else { return }
-        showEditor()
-        panel.beginSheetModal(for: self) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.switchNote(to: url, copy: copy)
-        }
-    }
-
     func switchNote(to url: URL, copy: Bool = false) {
         // Save As can rescue a draft even if the original is no longer writable.
         let savedOriginal = savePendingChanges()
-        guard copy ? editor.isEditable : savedOriginal else { return }
+        guard copy ? store.hasReadableCopy : savedOriginal else { return }
         let isDefault = url == NoteStore.defaultURL
         do {
             let next: NoteStore
@@ -426,16 +457,19 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     }
 
     @objc private func exportNote() {
-        guard editor.isEditable else { return }
+        guard attachedSheet == nil, store.hasReadableCopy else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Pendo.md"
         panel.beginSheetModal(for: self) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             do {
-                if url.standardizedFileURL == self.store.url.standardizedFileURL {
+                if url.resolvingSymlinksInPath() == self.store.url.resolvingSymlinksInPath() {
+                    guard self.editor.isEditable else { throw NoteStore.Failure.unreadable }
                     self.savePendingChanges()
                 } else {
-                    try self.editor.string.write(to: url, atomically: true, encoding: .utf8)
+                    let export = NoteStore(url: url)
+                    _ = try export.load()
+                    try export.save(self.editor.string)
                 }
             } catch {
                 NSAlert(error: error).beginSheetModal(for: self)
