@@ -43,6 +43,19 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertEqual(try NoteStore(url: url).load(), "external edit")
     }
 
+    func testMissingCustomFileIsNotRecreated() throws {
+        let store = NoteStore(url: url, requiresFile: true)
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.save("new"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let copy = try NoteStore.createCopy(at: url, text: "saved")
+        try FileManager.default.removeItem(at: url)
+        XCTAssertThrowsError(try copy.save("draft"))
+        XCTAssertThrowsError(try copy.load())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testFailedWriteCanBeRetried() throws {
         let store = NoteStore(url: url)
         _ = try store.load()

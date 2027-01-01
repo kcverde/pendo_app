@@ -3,30 +3,53 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
-    private var shortcut: HotKey?
+    private var shortcut: HotKeyController!
+    private let showItem = NSMenuItem()
     private var panel: EditorPanel!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let store = NoteStore(url: support.appendingPathComponent("Pendo/Note.md"))
-        panel = EditorPanel(store: store)
-        shortcut = HotKey { [weak self] in self?.panel.toggle() }
+        panel = EditorPanel(store: .selected(in: .standard))
+        shortcut = HotKeyController { [weak self] in self?.panel.toggle() }
+        panel.shortcut = shortcut
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "Pendo")
-        item.button?.toolTip = "Pendo  " + HotKey.label
         let menu = NSMenu()
-        let title = shortcut == nil ? "Show Pendo" : "Show Pendo     " + HotKey.label
-        menu.addItem(withTitle: title, action: #selector(showEditor), keyEquivalent: "").target = self
+        showItem.target = self
+        showItem.action = #selector(showEditor)
+        updateShortcutLabel()
+        menu.addItem(showItem)
+        menu.addItem(withTitle: "Change Shortcut…", action: #selector(changeShortcut), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        for (title, action) in [
+            ("Open Note…", #selector(EditorPanel.openNote)),
+            ("Save Note As…", #selector(EditorPanel.saveNoteAs)),
+            ("Use Default Note", #selector(EditorPanel.useDefaultNote)),
+            ("Show in Finder", #selector(EditorPanel.showInFinder))
+        ] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = panel
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Pendo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         panel.showEditor()
-        if shortcut == nil {
+        if !shortcut.isRegistered {
             let alert = NSAlert()
-            alert.messageText = "Couldn't register " + HotKey.label
-            alert.informativeText = "Use the pencil in the menu bar to open Pendo. If another app uses this shortcut, free it and reopen Pendo."
+            alert.messageText = "Couldn't register " + shortcut.label
+            alert.informativeText = "Choose Change Shortcut… from the pencil menu to set another shortcut."
             alert.beginSheetModal(for: panel)
         }
+    }
+
+    private func updateShortcutLabel() {
+        let suffix = shortcut.isRegistered ? "     " + shortcut.label : ""
+        showItem.title = "Show Pendo" + suffix
+        item.button?.toolTip = "Pendo" + suffix
+    }
+
+    @objc private func changeShortcut() {
+        guard panel.attachedSheet == nil else { return }
+        panel.showEditor()
+        shortcut.configure(on: panel) { [weak self] in self?.updateShortcutLabel() }
     }
 
     @objc private func showEditor() {

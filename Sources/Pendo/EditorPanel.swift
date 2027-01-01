@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 private final class NoteTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
@@ -13,7 +14,14 @@ private final class NoteTextView: NSTextView {
 }
 
 final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
-    private let store: NoteStore
+    private var store: NoteStore
+    weak var shortcut: HotKeyController?
+    private let noteTitle = NSTextField(labelWithString: "")
+    private let heading = NSTitlebarAccessoryViewController()
+    private let pinButton = NSButton()
+    private let copyButton = NSButton()
+    private var isPinned: Bool { defaults.object(forKey: "pinned") as? Bool ?? true }
+    private static let defaultSize = 16
     private let defaults: UserDefaults
     private let editor = NoteTextView()
     private let warning = NSTextField(wrappingLabelWithString: "")
@@ -28,7 +36,6 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 620, height: 410),
                    styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
                    backing: .buffered, defer: false)
-        title = "Pendo"
         titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
         isFloatingPanel = true
@@ -40,7 +47,8 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
         setFrameAutosaveName("PendoEditor")
         configureEditor()
         configureControls()
-        restore()
+        updateTitle()
+        refreshNote()
     }
 
     private func configureEditor() {
@@ -59,7 +67,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticTextReplacementEnabled = false
         editor.isAutomaticLinkDetectionEnabled = false
-        editor.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+        setFontSize(defaults.object(forKey: "fontSize") as? Int ?? Self.defaultSize)
         editor.textColor = .labelColor
         editor.drawsBackground = false
         editor.textContainerInset = NSSize(width: 20, height: 14)
@@ -97,36 +105,108 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     private func configureControls() {
         let controls = NSStackView()
         controls.spacing = 4
-        for (image, label, action) in [
-            ("circle.lefthalf.filled", "Toggle light and dark mode", #selector(toggleTheme)),
-            ("doc.on.doc", "Copy entire note", #selector(copyNote)),
-            ("square.and.arrow.down", "Export Markdown…", #selector(exportNote))
+        for (button, image, label, action) in [
+            (pinButton, "pin", "Keep visible when switching apps", #selector(togglePin)),
+            (NSButton(), "circle.lefthalf.filled", "Toggle light and dark mode", #selector(toggleTheme)),
+            (copyButton, "doc.on.doc", "Copy entire note", #selector(copyEntireNote)),
+            (NSButton(), "square.and.arrow.down", "Export Markdown…", #selector(exportNote))
         ] {
-            let button = NSButton(image: NSImage(systemSymbolName: image, accessibilityDescription: label)!,
-                                  target: self, action: action)
+            button.image = NSImage(systemSymbolName: image, accessibilityDescription: label)
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = action
             button.isBordered = false
             button.toolTip = label
             button.widthAnchor.constraint(equalToConstant: 26).isActive = true
             controls.addArrangedSubview(button)
         }
+        updatePin()
         controls.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 10)
-        controls.frame.size = NSSize(width: 96, height: 28)
+        controls.frame.size = NSSize(width: 126, height: 28)
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         accessory.view = controls
         addTitlebarAccessoryViewController(accessory)
+
+        // A long filename in the system title can overlap the accessory buttons.
+        titleVisibility = .hidden
+        noteTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        noteTitle.lineBreakMode = .byTruncatingMiddle
+        noteTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        heading.layoutAttribute = .left
+        let headingStack = NSStackView(views: [noteTitle])
+        headingStack.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 4, right: 0)
+        heading.view = headingStack
+        addTitlebarAccessoryViewController(heading)
     }
 
-    private func restore() {
+    private func changeFontSize(by step: Int) {
+        guard let font = editor.font else { return }
+        setFontSize(Int(font.pointSize) + step)
+        editor.scrollRangeToVisible(editor.selectedRange())
+    }
+
+    private func setFontSize(_ size: Int) {
+        let size = min(max(size, 10), 40)
+        editor.font = .monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
+        defaults.set(size, forKey: "fontSize")
+        editor.needsDisplay = true
+    }
+
+    @objc private func togglePin() {
+        defaults.set(!isPinned, forKey: "pinned")
+        updatePin()
+    }
+
+    private func updatePin() {
+        let label = isPinned ? "Unpin to hide when focus changes" : "Pin to keep visible"
+        pinButton.image = NSImage(systemSymbolName: isPinned ? "pin.fill" : "pin", accessibilityDescription: label)
+        pinButton.toolTip = label
+        pinButton.setAccessibilityLabel(label)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard !isPinned, attachedSheet == nil else { return }
+        // Let AppKit finish switching windows or presenting a sheet before ordering out.
+        Task { @MainActor [weak self] in
+            guard let self, isVisible, !isKeyWindow, !isPinned else { return }
+            dismissEditor()
+        }
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        // A nonactivating panel needs focus back after the sheet detaches.
+        Task { @MainActor [weak self] in
+            guard let self, isVisible, attachedSheet == nil else { return }
+            showEditor()
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        refreshNote()
+    }
+
+    private func refreshNote() {
+        guard !dirty else { return }
         do {
-            editor.string = try store.load()
-            let length = editor.string.utf16.count
-            let offset = defaults.object(forKey: "caret") as? Int ?? length
-            editor.setSelectedRange(NSRange(location: min(max(offset, 0), length), length: 0))
+            let text = try store.load()
+            if !editor.isEditable || !editor.string.utf8.elementsEqual(text.utf8) {
+                display(text, caret: defaults.object(forKey: "caret") as? Int)
+            }
         } catch {
             editor.isEditable = false
             showError("Can't open the note. The file was left untouched. " + error.localizedDescription)
         }
+    }
+
+    private func display(_ text: String, caret: Int? = nil) {
+        editor.undoManager?.removeAllActions()
+        editor.isEditable = true
+        editor.string = text
+        let length = text.utf16.count
+        editor.setSelectedRange(NSRange(location: min(max(caret ?? length, 0), length), length: 0))
+        warning.isHidden = true
+        resetCopy()
     }
 
     func showEditor() {
@@ -138,6 +218,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     }
 
     func toggle() {
+        guard attachedSheet == nil else { return }
         if isKeyWindow && isVisible {
             dismissEditor()
         } else {
@@ -147,6 +228,10 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
 
     private func dismissEditor() {
         guard attachedSheet == nil, savePendingChanges() else { return }
+        let selection = editor.selectedRange()
+        if selection.length > 0 {
+            editor.setSelectedRange(NSRange(location: NSMaxRange(selection), length: 0))
+        }
         orderOut(nil)
     }
 
@@ -160,7 +245,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             // Some input tools deliver the key directly instead of through Carbon.
             if (event.keyCode == 53 && modifiers.isEmpty) ||
-                (event.keyCode == HotKey.keyCode && modifiers == [.control, .option]) {
+                shortcut?.matches(event) == true {
                 if !event.isARepeat { dismissEditor() }
                 return
             }
@@ -170,8 +255,15 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
-        if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if (flags == .command || flags == [.command, .shift]), key == "+" || key == "=" {
+            changeFontSize(by: 1)
+            return true
+        }
+        if flags == .command {
             switch key {
+            case "-": changeFontSize(by: -1)
+            case "0": setFontSize(Self.defaultSize)
             case "w": dismissEditor()
             case "s": savePendingChanges()
             case "q": NSApp.terminate(nil)
@@ -184,7 +276,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
             }
             return true
         }
-        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+        if flags == [.command, .shift], key == "z" {
             editor.undoManager?.redo()
             return true
         }
@@ -204,7 +296,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
     func savePendingChanges() -> Bool {
         pendingSave?.invalidate()
         pendingSave = nil
-        if editor.isEditable { defaults.set(editor.selectedRange().location, forKey: "caret") }
+        if editor.isEditable { defaults.set(NSMaxRange(editor.selectedRange()), forKey: "caret") }
         guard dirty else { return true }
         do {
             try store.save(editor.string)
@@ -212,7 +304,7 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
             warning.isHidden = true
             return true
         } catch {
-            showError("Not saved. " + error.localizedDescription + " Retry with ⌘S or export a copy.")
+            showError("Not saved. " + error.localizedDescription + " Retry with ⌘S or choose Save Note As…")
             return false
         }
     }
@@ -229,10 +321,108 @@ final class EditorPanel: NSPanel, NSTextViewDelegate, NSWindowDelegate {
         defaults.set(name.rawValue, forKey: "theme")
     }
 
-    @objc private func copyNote() {
+    @objc private func copyEntireNote() {
+        copyNote(to: .general)
+    }
+
+    func copyNote(to pasteboard: NSPasteboard) {
         guard !editor.string.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(editor.string, forType: .string)
+        pasteboard.clearContents()
+        if pasteboard.setString(editor.string, forType: .string) {
+            copyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(resetCopy), object: nil)
+            perform(#selector(resetCopy), with: nil, afterDelay: 1.2)
+        }
+    }
+
+    @objc private func resetCopy() {
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy entire note")
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        sizeTitle()
+    }
+
+    private func sizeTitle() {
+        // Leave space for the traffic lights and the right-hand controls.
+        heading.view.frame.size = NSSize(width: max(48, frame.width - 242), height: 28)
+    }
+
+    private func updateTitle() {
+        title = store.url == NoteStore.defaultURL ? "Pendo" : store.url.lastPathComponent
+        noteTitle.stringValue = title
+        noteTitle.toolTip = store.url.path
+        sizeTitle()
+    }
+
+    @objc func showInFinder() {
+        guard attachedSheet == nil else { return }
+        savePendingChanges()
+        if FileManager.default.fileExists(atPath: store.url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([store.url])
+        } else {
+            showEditor()
+            let alert = NSAlert()
+            alert.messageText = "No note file at this location"
+            alert.informativeText = "Your first edit creates the default note. For a moved file, choose Open Note… from the pencil menu."
+            alert.beginSheetModal(for: self)
+        }
+    }
+
+    @objc func openNote() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .text]
+        panel.message = "Choose a UTF-8 text or Markdown file. Pendo will save edits directly to it."
+        chooseFile(panel, copy: false)
+    }
+
+    @objc func saveNoteAs() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = store.url.lastPathComponent
+        panel.message = "Choose a new filename. Pendo will edit the new copy and keep the original."
+        chooseFile(panel, copy: true)
+    }
+
+    @objc func useDefaultNote() {
+        guard attachedSheet == nil else { return }
+        showEditor()
+        switchNote(to: NoteStore.defaultURL)
+    }
+
+    private func chooseFile(_ panel: NSSavePanel, copy: Bool) {
+        guard attachedSheet == nil else { return }
+        showEditor()
+        panel.beginSheetModal(for: self) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.switchNote(to: url, copy: copy)
+        }
+    }
+
+    func switchNote(to url: URL, copy: Bool = false) {
+        // Save As can rescue a draft even if the original is no longer writable.
+        let savedOriginal = savePendingChanges()
+        guard copy ? editor.isEditable : savedOriginal else { return }
+        let isDefault = url == NoteStore.defaultURL
+        do {
+            let next: NoteStore
+            let text: String
+            if copy {
+                text = editor.string
+                next = try NoteStore.createCopy(at: url, text: text)
+                dirty = false
+            } else {
+                next = NoteStore(url: url, requiresFile: !isDefault)
+                text = try next.load()
+            }
+            store = next
+            defaults.set(isDefault ? nil : url.path, forKey: "notePath")
+            defaults.removeObject(forKey: "caret")
+            updateTitle()
+            display(text)
+            showEditor()
+        } catch {
+            showError("Couldn't switch notes. " + error.localizedDescription)
+        }
     }
 
     @objc private func exportNote() {

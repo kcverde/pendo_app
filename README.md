@@ -1,6 +1,6 @@
 # Pendo for macOS
 
-Pendo is a menu bar scratchpad for one local note. Press **Control–Option–P** from any app, type a thought, then press **Esc** to get back to work. Pendo saves automatically and remembers your cursor position.
+Pendo is a menu bar scratchpad for one local note. Press **Control–Option–P** (the default shortcut) from any app, type a thought, then press **Esc** to get back to work. Pendo saves automatically and remembers your cursor position.
 
 The app runs offline, stays out of the Dock, and requires no Accessibility permission.
 
@@ -24,17 +24,28 @@ The script builds and signs the app locally. To keep it, quit Pendo and drag `di
 | Show or focus the note | **⌃⌥P** |
 | Hide the focused note | **Esc**, **⌘W**, or **⌃⌥P** |
 | Save immediately | **⌘S** |
+| Increase or decrease the font size | **⌘+** or **⌘−** |
+| Reset the font to 16 pt | **⌘0** |
 | Quit while focused | **⌘Q** |
 
-The title bar lets you switch between light and dark mode, copy the whole note, or export a Markdown file. The editor shows Markdown as plain text.
+The panel starts pinned. Click the **pin** to hide it automatically when you switch away. Hiding clears the selection and leaves the cursor at its end, so typing when you return won’t replace selected text.
 
-Closing the window leaves Pendo running. Use the pencil in the menu bar to reopen it or quit. If another app has claimed **⌃⌥P**, free the shortcut and relaunch Pendo.
+The title bar also lets you switch appearance, copy the whole note (a checkmark confirms the copy), or export Markdown without changing where you edit. The editor shows Markdown as plain text.
+
+Closing the window leaves Pendo running. Use the menu bar pencil to reopen it, quit, or choose **Change Shortcut…**. Press a letter or number with at least two of Control, Option and Command. Shift is optional. Pendo remembers your shortcut, pin and font size.
 
 ## Where your note lives
 
-Pendo saves a UTF-8 file at `~/Library/Application Support/Pendo/Note.md` after a 150 ms pause in typing and before hiding or quitting. There’s no automatic sync or version history.
+Pendo starts with `~/Library/Application Support/Pendo/Note.md`. It saves after a 150 ms pause in typing and before hiding or quitting.
 
-Quit Pendo before editing the file elsewhere. If Pendo detects an external change, it keeps your draft open and leaves the file alone. Export your draft to a different file before quitting.
+Use the pencil menu to change files. Pendo remembers the active file between launches.
+
+- **Open Note…** edits an existing UTF-8 text or Markdown file in place.
+- **Save Note As…** creates a new copy and switches to it. Choose an unused filename.
+- **Use Default Note** returns to the original scratchpad.
+- **Show in Finder** reveals the active file after its first save.
+
+Pendo reloads external edits when the panel regains focus and there’s no unsaved draft. If the file changes while you’re editing, use **Save Note As…** to keep both versions. Pendo has no built-in sync or version history.
 
 ## Tests
 
